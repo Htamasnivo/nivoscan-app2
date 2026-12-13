@@ -22817,6 +22817,27 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     }
   }
 
+  function resetActiveProductionPlanColors(): void {
+    if (!canEditCardLayoutsRef.current || activeProductionCardTable.dataSource !== "production-plan") return;
+    const defaults = PRODUCTION_MONITOR_THEME_PRESETS["industrial-night"].theme;
+    const colorKeys = [
+      "pageBackground", "headerPanelBackground", "headerPanelText", "subtitleText",
+      "accentColor", "editorBackground", "tablePanelBackground", "tableTitleText",
+      "tableHeaderBackground", "tableHeaderText", "orderCellBackground", "orderCellText",
+      "doneBackground", "doneText", "inProgressBackground", "inProgressText",
+      "waitingBackground", "waitingText", "notRequiredBackground", "notRequiredText", "borderColor",
+    ] as const;
+    const colors = Object.fromEntries(colorKeys.map((key) => [key, defaults[key]]));
+    updateActiveProductionCardTable((table) => ({
+      ...table,
+      theme: normalizeProductionMonitorTheme({ ...table.theme, ...colors }),
+      fieldStyles: Object.fromEntries(Object.entries(table.fieldStyles).map(([id, style]) => [id, {
+        ...style, headerBackground: "", headerTextColor: "", cellBackground: "", cellTextColor: "",
+      }])),
+    }));
+    setMessage({ type: "success", text: "A termelési kártya gyári színei visszaálltak. Az oszlopok és a tipográfia megmaradtak. A véglegesítéshez nyomd meg a Mentés gombot." });
+  }
+
   function resetActivePriorityProductionCardColors(): void {
     if (!canEditCardLayoutsRef.current) return;
     const dataSource = activeProductionCardTable.dataSource;
@@ -25969,6 +25990,12 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                 </div>
               </div>
 
+              {activeProductionCardTable.dataSource === "production-plan" && (
+                <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
+                  <button type="button" onClick={resetActiveProductionPlanColors} style={buttonSecondary}>Termelési kártya – Alapértelmezett színek</button>
+                </div>
+              )}
+
               {activeProductionCardTable.dataSource === "priority" && (
                 <div style={{ marginBottom: 12, padding: 12, borderRadius: 10, background: "#24003b", border: "2px solid #22d3ee", color: "#e9d5ff", fontWeight: 800 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
@@ -26227,6 +26254,9 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                       <div style={{ flex: "1 1 460px" }}>
                         <strong>Automatikus olvashatóság:</strong> ha egy kiválasztott háttér- és szövegszín kontrasztja túl gyenge, a rendszer automatikusan fekete vagy fehér szövegre korrigálja. Így nem menthető olyan kártya, amelyen eltűnik a felirat.
                       </div>
+                      {activeProductionCardTable.dataSource === "production-plan" && (
+                        <button type="button" onClick={resetActiveProductionPlanColors} style={buttonSecondary}>Alapértelmezett színek</button>
+                      )}
                       {(activeProductionCardTable.dataSource === "priority" || activeProductionCardTable.dataSource === "backlog" || activeProductionCardTable.dataSource === "scrap-replacement") && (
                         <button
                           type="button"
