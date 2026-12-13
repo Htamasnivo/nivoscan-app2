@@ -20229,9 +20229,23 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     await requestPromise;
   }
 
+  // Központi alapnézet: a tulajdonos azonosítója a dolgozói törzsből származik.
+  async function fetchKataDefaultProfile(stationName: string): Promise<ProductionCardStationSettingsRow | null> {
+    if (!supabase) throw new Error("Nincs Supabase kapcsolat.");
+    const owner = await supabase.from("workers").select('id, "Teljes nev"').eq("Teljes nev", "Kurucz Kata").maybeSingle();
+    if (owner.error) throw owner.error;
+    if (!owner.data) return null;
+    const key = buildProfiEditorSettingsStationKey("production-card", stationName, owner.data.id, "Kurucz Kata");
+    const result = await supabase.from(PRODUCTION_CARD_SETTINGS_TABLE)
+      .select("station_name, settings, updated_by, updated_at").eq("station_name", key).maybeSingle();
+    if (result.error) throw result.error;
+    return result.data as ProductionCardStationSettingsRow | null;
+  }
+
   async function fetchProductionCardProfileForStation(
     stationName: string,
-    preferCurrentUserProfile = false
+    preferCurrentUserProfile = false,
+    requireKataDefault = false
   ): Promise<{ profile: ProductionMonitorProfile; updatedAt: string }> {
     const cleanStationName = String(stationName || "").trim();
     if (!cleanStationName) return { profile: createDefaultProductionCardProfile(), updatedAt: "" };
@@ -20239,7 +20253,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     await loadStationPlanSchemaForStation(cleanStationName);
 
     let row: ProductionCardStationSettingsRow | null = null;
-    if (preferCurrentUserProfile) {
+    if (preferCurrentUserProfile && !requireKataDefault) {
       const userKey = getProfiEditorUserSettingsKey("production-card", cleanStationName);
       if (userKey) {
         const personalResponse = await supabase
@@ -20251,6 +20265,9 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         row = personalResponse.data as ProductionCardStationSettingsRow | null;
       }
     }
+
+    if (!row) row = await fetchKataDefaultProfile(cleanStationName);
+    if (!row && requireKataDefault) throw new Error("Kurucz Kata mentett állomásprofilja nem található.");
 
     if (!row) {
       const sharedResponse = await supabase
@@ -22946,12 +22963,18 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     scheduleProductionCardVisibilityAutoSave(stationName, nextProfile);
   }
 
-  function resetProductionCardLayout(): void {
-    const reset = createDefaultProductionCardProfile(productionCardAdminStation || "Munkaállomás");
-    setProductionCardProfile(reset);
-    setProductionCardTableNameDraft(reset.tables[0].name);
-    setSelectedProductionCardStyleFieldId(getProductionCardFieldIdsForTable(reset.tables[0], productionCardAdminStation)[0] || PRODUCTION_CARD_ORDER_FIELD_ID);
-    setMessage({ type: "success", text: "A termelési kártya megjelenése visszaállt az alapértelmezettre." });
+  async function resetProductionCardLayout(): Promise<void> {
+    const station = productionCardAdminStation;
+    try {
+      const { profile: reset } = await fetchProductionCardProfileForStation(station, false, true);
+      if (productionCardAdminStationLatestRef.current !== station) return;
+      setProductionCardProfile(reset);
+      setProductionCardTableNameDraft(reset.tables[0].name);
+      setSelectedProductionCardStyleFieldId(getProductionCardFieldIdsForTable(reset.tables[0], station)[0] || PRODUCTION_CARD_ORDER_FIELD_ID);
+      setMessage({ type: "success", text: "Kurucz Kata alapnézete betöltve." });
+    } catch (error) {
+      setMessage({ type: "error", text: `Az alapnézet betöltése sikertelen: ${normalizeError(error)}` });
+    }
   }
 
   function getSzerelesPlanDetailOrderNumber(
@@ -24386,7 +24409,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
 
     // A Vezetői jelentés alap-elrendezése a Termelési kártyán már beállított
     // mezőláthatóságot, sorrendet, szélességet és igazítást követi.
-    const productionProfileResult = await fetchProductionCardProfileForStation(cleanStation, true);
+    const productionProfileResult = await fetchProductionCardProfileForStation(cleanStation, false);
 
     const userKey = getProfiEditorUserSettingsKey("executive-report", cleanStation);
     if (userKey) {
@@ -24543,7 +24566,8 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     const stationName = String(executiveReportStation || "").trim();
     if (!stationName) return;
     try {
-      const base = await fetchProductionCardProfileForStation(stationName, true);
+      const base = await fetchProductionCardProfileForStation(stationName, false, true);
+      if (executiveReportStationLatestRef.current !== stationName) return;
       const nextProfile = normalizeProductionCardProfile(
         JSON.parse(JSON.stringify(base.profile)) as ProductionMonitorProfile,
         stationName
@@ -25637,7 +25661,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                   <div style={{ color: "#64748b", fontSize: 12, marginTop: 3 }}>Külön mentődik munkaállomásonként. Első használatkor a dolgozói termelési kártya aktuális beállítását örökli.</div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button type="button" onClick={() => void resetExecutiveReportProfileToProductionCard()} style={buttonSecondary}>Dolgozói beállítás átvétele</button>
+                  <button type="button" onClick={() => void resetExecutiveReportProfileToProductionCard()} style={buttonSecondary}>Alapértelmezett (Kurucz Kata)</button>
                   <button type="button" onClick={() => void saveExecutiveReportProfile(true)} style={buttonPrimary}>Mentés</button>
                 </div>
               </div>
@@ -25891,7 +25915,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                 <div><strong style={{ fontSize: 20 }}>Profi termelésikártya-szerkesztő</strong><div style={{ color: "#64748b", fontSize: 12, marginTop: 3 }}>Az adott munkaállomás összes _terv mezője és minden rendszermező kihelyezhető, elrejthető és sorrendezhető. A kártyabeállítás az aktuális munkaállomáshoz mentődik. A Prioritási, Selejtpótlás és Lemaradások rendszerkártyából munkaállomásonként csak egy példány lehet.</div></div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" onClick={() => void saveProductionCardSettings(true)} style={buttonPrimary}>Mentés</button>
-                  <button type="button" onClick={resetProductionCardLayout} style={buttonSecondary}>Alapállapot visszaállítása</button>
+                  <button type="button" onClick={resetProductionCardLayout} style={buttonSecondary}>Alapértelmezett (Kurucz Kata)</button>
                   <button type="button" onClick={createProductionCardTable} style={buttonPrimary}>+ Új táblázat</button>
                 </div>
               </div>
