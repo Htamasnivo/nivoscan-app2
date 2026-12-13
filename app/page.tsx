@@ -10502,7 +10502,7 @@ export default function Page() {
   // Kártyanézet szerkesztése kizárólag a két kijelölt dolgozónak.
   const canEditCardLayouts = Boolean(activeWorker && (
     Number(activeWorker.id) === 33 ||
-    String(activeWorker["Teljes nev"] || "").trim().normalize("NFC").toLocaleLowerCase("hu-HU").replace(/\s+/g, " ") === "horváth tamás dániel"
+    normalizeLooseText(String(activeWorker["Teljes nev"] || "")).replace(/\s+/g, " ") === "horvath tamas daniel"
   ));
   const canEditCardLayoutsRef = useRef(canEditCardLayouts);
   canEditCardLayoutsRef.current = canEditCardLayouts;
