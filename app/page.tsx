@@ -10499,6 +10499,13 @@ export default function Page() {
   const [selectedWorkerId, setSelectedWorkerId] = useState("");
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [activeWorker, setActiveWorker] = useState<Worker | null>(null);
+  // Kártyanézet szerkesztése kizárólag a két kijelölt dolgozónak.
+  const canEditCardLayouts = Boolean(activeWorker && (
+    Number(activeWorker.id) === 33 ||
+    String(activeWorker["Teljes nev"] || "").trim().normalize("NFC").toLocaleLowerCase("hu-HU").replace(/\s+/g, " ") === "horváth tamás dániel"
+  ));
+  const canEditCardLayoutsRef = useRef(canEditCardLayouts);
+  canEditCardLayoutsRef.current = canEditCardLayouts;
   const recurringAccess = useRecurringAccess(supabase, activeWorker ? Number(activeWorker.id) : null);
   const [recurringSelection, setRecurringSelection] = useState<RecurringSelection | null>(null);
   const recurringSelectionRef = useRef<RecurringSelection | null>(null);
@@ -11060,6 +11067,12 @@ export default function Page() {
   if (!executiveReportScrollGuardRef.current) executiveReportScrollGuardRef.current = new NivoExecutiveScrollGuard();
   const executiveReportScrollGuard = executiveReportScrollGuardRef.current;
   const [executiveReportEditMode, setExecutiveReportEditMode] = useState(false);
+  useEffect(() => {
+    if (!canEditCardLayouts) {
+      setProductionCardEditMode(false);
+      setExecutiveReportEditMode(false);
+    }
+  }, [canEditCardLayouts]);
   const [executiveReportEditorTab, setExecutiveReportEditorTab] = useState<"layout" | "typography" | "colors" | "field">("layout");
   const [executiveReportSelectedFieldId, setExecutiveReportSelectedFieldId] = useState(PRODUCTION_CARD_ORDER_FIELD_ID);
   const [executiveReportLastSavedAt, setExecutiveReportLastSavedAt] = useState("");
@@ -20232,10 +20245,10 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   // Központi alapnézet: a tulajdonos azonosítója a dolgozói törzsből származik.
   async function fetchKataDefaultProfile(stationName: string): Promise<ProductionCardStationSettingsRow | null> {
     if (!supabase) throw new Error("Nincs Supabase kapcsolat.");
-    const owner = await supabase.from("workers").select('id, "Teljes nev"').eq("Teljes nev", "Kurucz Kata").maybeSingle();
+    const owner = await supabase.from("workers").select('id, "Teljes nev"').eq("id", 33).maybeSingle();
     if (owner.error) throw owner.error;
     if (!owner.data) return null;
-    const key = buildProfiEditorSettingsStationKey("production-card", stationName, owner.data.id, "Kurucz Kata");
+    const key = buildProfiEditorSettingsStationKey("production-card", stationName, owner.data.id, "Kurucz Katalin");
     const result = await supabase.from(PRODUCTION_CARD_SETTINGS_TABLE)
       .select("station_name, settings, updated_by, updated_at").eq("station_name", key).maybeSingle();
     if (result.error) throw result.error;
@@ -20401,6 +20414,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     stationOverride?: string,
     reportAutoSaveError = false
   ): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     if (productionCardUniformityBusyRef.current) return;
     const stationName = String(stationOverride ?? productionCardAdminStation).trim();
     if (!stationName || (!profileOverride && !productionCardLayoutLoaded)) return;
@@ -20419,6 +20433,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     if (!showFeedback && !profileOverride && stationStillCurrent && serialized === productionCardLastSavedPayloadRef.current) return;
 
     await enqueueProductionCardSettingsWrite(async () => {
+      if (!canEditCardLayoutsRef.current) return;
       try {
         setSavingProductionCardSettings(true);
         if (!supabase) throw new Error("Nincs Supabase kapcsolat.");
@@ -22382,6 +22397,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function updateProductionCardProfile(updater: (profile: ProductionMonitorProfile) => ProductionMonitorProfile): void {
+    if (!canEditCardLayoutsRef.current) return;
     setProductionCardProfile((profile) => {
       const nextProfile = sanitizeProductionCardProfile(updater(profile));
       productionCardProfileLatestRef.current = nextProfile;
@@ -22442,6 +22458,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function applyProductionCardThemePreset(presetId: Exclude<ProductionMonitorThemePresetId, "custom">): void {
+    if (!canEditCardLayoutsRef.current) return;
     const preset = PRODUCTION_MONITOR_THEME_PRESETS[presetId];
     const theme = cloneProductionMonitorTheme(preset.theme);
     updateProductionCardProfile((profile) => ({
@@ -22495,6 +22512,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   async function applyCurrentProductionCardPresentationToThisStation(): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     const stationName = productionCardAdminStation.trim();
     if (!supabase || !stationName || !productionCardLayoutLoaded || productionCardUniformityBusyRef.current) return;
     if (applyingProductionCardVisibilityToAll || applyingProductionCardTypographyToAll) return;
@@ -22523,6 +22541,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     const loadSequence = productionCardSettingsLoadSequenceRef.current;
     try {
       await enqueueProductionCardSettingsWrite(async () => {
+      if (!canEditCardLayoutsRef.current) return;
         // Állomásváltás közben sem írhatunk egy másik állomás profiljába.
         if (loadSequence !== productionCardSettingsLoadSequenceRef.current
           || getStationPlanIdentityKey(stationName) !== getStationPlanIdentityKey(productionCardAdminStationLatestRef.current)) {
@@ -22559,6 +22578,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   async function applyCurrentProductionCardColumnVisibilityToAllStations(): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     if (productionCardUniformityBusyRef.current) return;
     if (!supabase) {
       setMessage({ type: "error", text: "Nincs Supabase kapcsolat." });
@@ -22651,6 +22671,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         if (isCurrentStation) currentStationUpdatedProfile = updatedProfile;
       }
 
+      if (!canEditCardLayoutsRef.current) return;
       const { error } = await supabase
         .from(PRODUCTION_CARD_SETTINGS_TABLE)
         .upsert(rowsToUpsert, { onConflict: "station_name" });
@@ -22679,6 +22700,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   async function applyCurrentProductionCardTypographyToAllStations(): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     if (productionCardUniformityBusyRef.current) return;
     if (!supabase) {
       setMessage({ type: "error", text: "Nincs Supabase kapcsolat." });
@@ -22767,6 +22789,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         if (isCurrentStation) currentStationUpdatedProfile = safeUpdatedProfile;
       }
 
+      if (!canEditCardLayoutsRef.current) return;
       const { error } = await supabase
         .from(PRODUCTION_CARD_SETTINGS_TABLE)
         .upsert(rowsToUpsert, { onConflict: "station_name" });
@@ -22795,6 +22818,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function resetActivePriorityProductionCardColors(): void {
+    if (!canEditCardLayoutsRef.current) return;
     const dataSource = activeProductionCardTable.dataSource;
 
     if (dataSource !== "priority" && dataSource !== "backlog" && dataSource !== "scrap-replacement") {
@@ -22817,6 +22841,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function switchProductionCardTable(tableId: string): void {
+    if (!canEditCardLayoutsRef.current) return;
     const table = productionCardProfile.tables.find((candidate) => candidate.id === tableId);
     if (!table) return;
     updateProductionCardProfile((profile) => ({ ...profile, activeTableId: table.id }));
@@ -22825,6 +22850,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function createProductionCardTable(): void {
+    if (!canEditCardLayoutsRef.current) return;
     const tableName = `Táblázat ${productionCardProfile.tables.length + 1}`;
     const table = createDefaultProductionMonitorTable(tableName, `card-table-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, productionCardProfile.theme);
     table.dataSource = "production-plan";
@@ -22849,6 +22875,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function duplicateProductionCardTable(): void {
+    if (!canEditCardLayoutsRef.current) return;
     if (activeProductionCardTable.dataSource !== "production-plan") {
       setMessage({ type: "info", text: "Az elsőbbségi rendszerkártyák nem másolhatók, de a megjelenésük teljesen szerkeszthető." });
       return;
@@ -22874,6 +22901,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function renameProductionCardTable(): void {
+    if (!canEditCardLayoutsRef.current) return;
     const nextName = productionCardTableNameDraft.trim().slice(0, 80);
     if (!nextName) {
       setMessage({ type: "error", text: "A táblázat neve nem lehet üres." });
@@ -22884,6 +22912,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function deleteProductionCardTable(): void {
+    if (!canEditCardLayoutsRef.current) return;
     if (activeProductionCardTable.dataSource !== "production-plan") {
       setMessage({ type: "info", text: "Az elsőbbségi rendszerkártyák nem törölhetők, de minden mezőjük és színük személyre szabható." });
       return;
@@ -22899,6 +22928,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function reorderProductionCardField(draggedFieldId: string, targetFieldId: string): void {
+    if (!canEditCardLayoutsRef.current) return;
     if (!draggedFieldId || !targetFieldId || draggedFieldId === targetFieldId) return;
     updateActiveProductionCardTable((table) => {
       const validFields = getProductionCardFieldIdsForTable(table, productionCardAdminStation);
@@ -22914,6 +22944,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function moveProductionCardField(fieldId: string, direction: -1 | 1): void {
+    if (!canEditCardLayoutsRef.current) return;
     updateActiveProductionCardTable((table) => {
       const validFields = getProductionCardFieldIdsForTable(table, productionCardAdminStation);
       const order = [
@@ -22930,6 +22961,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function toggleProductionCardFieldVisibility(fieldId: string): void {
+    if (!canEditCardLayoutsRef.current) return;
     const stationName = productionCardAdminStation.trim();
     const currentProfile = productionCardProfileLatestRef.current;
     const activeTable = currentProfile.tables.find((table) => table.id === currentProfile.activeTableId)
@@ -22964,6 +22996,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   async function resetProductionCardLayout(): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     const station = productionCardAdminStation;
     try {
       const { profile: reset } = await fetchProductionCardProfileForStation(station, false, true);
@@ -24480,6 +24513,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     visibilityRevision?: number,
     reportAutoSaveError = false
   ): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     const stationName = String((stationOverride ?? executiveReportStation) || "").trim();
     if (!stationName || !supabase) return;
 
@@ -24493,6 +24527,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     const dirtyRevisionAtStart = executiveReportVisibilityDirtyRevisionRef.current.get(stationKey) || 0;
 
     await enqueueExecutiveReportSettingsWrite(async () => {
+      if (!canEditCardLayoutsRef.current) return;
       setSavingExecutiveReportSettings(true);
       try {
         const savedAt = new Date().toISOString();
@@ -24563,6 +24598,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   async function resetExecutiveReportProfileToProductionCard(): Promise<void> {
+    if (!canEditCardLayoutsRef.current) return;
     const stationName = String(executiveReportStation || "").trim();
     if (!stationName) return;
     try {
@@ -24591,6 +24627,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   function updateExecutiveReportProfile(
     updater: (profile: ProductionMonitorProfile) => ProductionMonitorProfile
   ): void {
+    if (!canEditCardLayoutsRef.current) return;
     setExecutiveReportProfile((current) => {
       const nextProfile = normalizeProductionCardProfile(
         sanitizeProductionCardProfile(updater(current)),
@@ -24647,6 +24684,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function toggleExecutiveReportField(fieldId: string): void {
+    if (!canEditCardLayoutsRef.current) return;
     const stationName = String(executiveReportStation || "").trim();
     const currentProfile = executiveReportProfileLatestRef.current;
     const activeTable = getExecutiveReportActiveTable(currentProfile);
@@ -24684,6 +24722,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
   }
 
   function moveExecutiveReportField(fieldId: string, direction: -1 | 1): void {
+    if (!canEditCardLayoutsRef.current) return;
     updateExecutiveReportActiveTable((table) => {
       const valid = [...getProductionCardFieldIdsForTable(table, executiveReportStation)];
       const order = [
@@ -25618,16 +25657,16 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-            <button type="button" onClick={() => setExecutiveReportEditMode((value) => !value)} style={{ ...buttonSecondary, background: executiveReportEditMode ? theme.primaryButtonBackground : theme.secondaryButtonBackground, color: theme.buttonText }}>
+            <button type="button" disabled={!canEditCardLayouts} onClick={() => setExecutiveReportEditMode((value) => !value)} style={{ ...buttonSecondary, background: executiveReportEditMode ? theme.primaryButtonBackground : theme.secondaryButtonBackground, color: theme.buttonText }}>
               {executiveReportEditMode ? "Profi szerkesztő bezárása" : "Profi szerkesztő"}
             </button>
-            <button type="button" onClick={() => void saveExecutiveReportProfile(true)} disabled={!executiveReportStation || savingExecutiveReportSettings} style={buttonPrimary}>
+            <button type="button" onClick={() => void saveExecutiveReportProfile(true)} disabled={!canEditCardLayouts || !executiveReportStation || savingExecutiveReportSettings} style={buttonPrimary}>
               {savingExecutiveReportSettings ? "Mentés..." : "Vezetői megjelenés mentése"}
             </button>
           </div>
         </div>
 
-        {executiveReportEditMode && (() => {
+        {canEditCardLayouts && executiveReportEditMode && (() => {
           const activeTable = getExecutiveReportActiveTable();
           const profileTheme = sanitizeProductionCardTheme(executiveReportProfile.theme);
           const tableTheme = sanitizeProductionCardTheme(activeTable.theme);
@@ -25903,13 +25942,13 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
               </select>
               <input type="date" value={productionCardDate} onChange={(event) => setProductionCardDate(event.target.value)} style={{ ...fieldStyle, width: 165, background: "#fff", color: "#111827" }} />
               <button type="button" onClick={() => void loadProductionCardData(productionCardAdminStation, productionCardDate)} disabled={!productionCardAdminStation || loadingProductionCard} style={buttonSecondary}>{loadingProductionCard ? "Frissítés..." : "Frissítés"}</button>
-              <button type="button" onClick={() => void saveProductionCardSettings(true)} disabled={!productionCardAdminStation || savingProductionCardSettings} style={buttonPrimary}>{savingProductionCardSettings ? "Mentés..." : "Mentés"}</button>
-              <button type="button" onClick={() => setProductionCardEditMode((value) => !value)} style={productionCardEditMode ? buttonPrimary : buttonSecondary}>{productionCardEditMode ? "Szerkesztés bezárása" : "Profi szerkesztő"}</button>
+              <button type="button" onClick={() => void saveProductionCardSettings(true)} disabled={!canEditCardLayouts || !productionCardAdminStation || savingProductionCardSettings} style={buttonPrimary}>{savingProductionCardSettings ? "Mentés..." : "Mentés"}</button>
+              <button type="button" disabled={!canEditCardLayouts} onClick={() => setProductionCardEditMode((value) => !value)} style={productionCardEditMode ? buttonPrimary : buttonSecondary}>{productionCardEditMode ? "Szerkesztés bezárása" : "Profi szerkesztő"}</button>
               <button type="button" onClick={handleCancelFullReset} style={buttonSecondary}>Kijelentkezés</button>
             </div>
           </div>
 
-          {productionCardEditMode && (
+          {canEditCardLayouts && productionCardEditMode && (
             <div data-office-window="production-card:editor" style={{ background: profileTheme.editorBackground, color: editorTextColor, border: `2px solid ${profileTheme.accentColor}`, borderRadius: profileTheme.panelRadius, padding: 16, marginBottom: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
                 <div><strong style={{ fontSize: 20 }}>Profi termelésikártya-szerkesztő</strong><div style={{ color: "#64748b", fontSize: 12, marginTop: 3 }}>Az adott munkaállomás összes _terv mezője és minden rendszermező kihelyezhető, elrejthető és sorrendezhető. A kártyabeállítás az aktuális munkaállomáshoz mentődik. A Prioritási, Selejtpótlás és Lemaradások rendszerkártyából munkaállomásonként csak egy példány lehet.</div></div>
@@ -26245,7 +26284,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
 
           {!productionCardAdminStation ? (
             <div data-office-window="production-card:empty" style={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 16, padding: 30, textAlign: "center", color: "#cbd5e1" }}>Válassz ki egy munkaállomást a termelési kártya szerkesztéséhez.</div>
-          ) : renderProductionCardDisplay(productionCardProfile, productionCardData, { editable: productionCardEditMode })}
+          ) : renderProductionCardDisplay(productionCardProfile, productionCardData, { editable: canEditCardLayouts && productionCardEditMode })}
         </div>
       </div>
     );
