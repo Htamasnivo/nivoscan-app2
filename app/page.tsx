@@ -2,6 +2,7 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
+import { makeNivoQrMatrix } from "./nivo-label-qr";
 import { RecurringWorksAdmin, RecurringWorkDialog, useRecurringAccess, recurringRead,
   recurringCardSnapshot, recurringCardValues, recurringNameKey, recurringChoices,
   recurringSourceKey, recurringInstanceFor, recurringRemaining, recurringMutate, recurringAuthenticate, type RecurringSelection,
@@ -2691,6 +2692,9 @@ function buildProfiEditorSettingsStationKey(
   if (!ownerToken || !stationToken) return "";
   return `${PROFI_EDITOR_SETTINGS_KEY_PREFIX}:${scope}:${ownerToken}:${stationToken}`;
 }
+function commonProductionCardKey(station: string): string {
+  return buildProfiEditorSettingsStationKey("production-card", station, "common", "");
+}
 function isProfiEditorSettingsStationKey(value: unknown): boolean {
   return String(value ?? "").startsWith(`${PROFI_EDITOR_SETTINGS_KEY_PREFIX}:`);
 }
@@ -4153,6 +4157,55 @@ function normalizeLabelElement(raw: unknown, fallback?: LabelTemplateElementConf
     opacity: Number.isFinite(Number(candidate.opacity)) ? Math.max(0, Math.min(1, Number(candidate.opacity))) : (base.opacity ?? 1),
     locked: Boolean(candidate.locked),
   };
+}
+
+function withCuttingSerialQr(template: LabelTemplateConfig, type: LabelTemplateType): LabelTemplateConfig {
+  if (!isCuttingLabelTemplateType(type)) return template;
+  if (template.elements.some(e => e.id === "nivo-serial-qr-v1")) return template;
+  const serial = template.elements.find(e => e.type === "field" && e.key === "sorszam" && e.visible);
+  const rsz = template.elements.find(e => e.type === "field" && e.key === "rsz" && e.visible);
+  const color = template.elements.find(e => e.type === "field" && e.visible && e.key === (type === "VAGAS_KULSO" ? "fa_szine_kivul" : "fa_szine_belul"));
+  // Only migrate the framed three-section template; other custom templates are not rearranged blindly.
+  if (!serial || !rsz || !color || Math.abs(serial.y - rsz.y) > 12 || color.y <= serial.y + 12) return template;
+  const boxes = template.elements.filter(e => e.type === "box" && e.visible && e.y <= serial.y && e.y + e.height >= serial.y + serial.height - 2 && e.y > 15);
+  const left = boxes.find(e => e.x <= serial.x && e.x + e.width >= serial.x + serial.width - 2);
+  const right = boxes.find(e => e.x <= rsz.x && e.x + e.width >= rsz.x + rsz.width - 2 && e.id !== left?.id);
+  if (!left || !right) return template;
+  const x = left.x, y = left.y, h = Math.min(left.height, right.height);
+  const end = right.x + right.width;
+  const qrMm = Math.min((h - 3) * template.heightMm / 100, 15);
+  const qrW = qrMm / template.widthMm * 100, qrH = qrMm / template.heightMm * 100;
+  const split = end - qrW - 5;
+  const textWidth = split - x - 4;
+  if (textWidth < 35 || h < 20) return template;
+  const elements = template.elements.filter(e => !(e.type === "qrcode" && e.key === "sorszam")).map(e => {
+    if (e.id === left.id) return { ...e, width: split - x };
+    if (e.id === right.id) return { ...e, x: split + 1, width: end - split - 1 };
+    if (e.id === serial.id || e.id === rsz.id) return { ...e, x: x + 2, y: y + (e.id === serial.id ? 1 : h / 2), width: textWidth, height: h / 2 - 1, stackedLabel: true, align: "left" as const, labelFontSize: Math.min(e.labelFontSize, 18), valueFontSize: Math.min(e.valueFontSize, 24) };
+    return e;
+  });
+  elements.push(createLabelElement("nivo-serial-qr-v1", "qrcode", { key: "sorszam", x: split + (end - split - qrW) / 2, y: y + (h - qrH) / 2, width: qrW, height: qrH, zIndex: 30 }));
+  return { ...template, elements };
+}
+
+function buildFramedSerialQrLabel(template: LabelTemplateConfig, type: CuttingLabelTemplateType): LabelTemplateConfig {
+  const migrated = withCuttingSerialQr(template, type);
+  if (migrated !== template || migrated.elements.some(e => e.id === "nivo-serial-qr-v1")) return migrated;
+  const outer = type === "VAGAS_KULSO";
+  const header = template.elements.filter(e => e.visible && e.y < 24 && e.y + e.height <= 25 && (e.type === "image" || e.type === "staticText"));
+  const qrMm = Math.min(12.5, template.heightMm * .32, template.widthMm * .30);
+  const qw = qrMm / template.widthMm * 100, qh = qrMm / template.heightMm * 100;
+  return { ...template, elements: [
+    createLabelElement("nivo-header-frame", "box", { x: 2, y: 2, width: 96, height: 23, zIndex: 1 }),
+    ...(header.length ? header : [createLabelElement("nivo-header", "staticText", { text: outer ? "KÜLSŐ LAP" : "BELSŐ LAP", x: 4, y: 4, width: 92, height: 18, valueFontSize: 24, bold: true, align: "center", verticalAlign: "middle" })]),
+    createLabelElement("nivo-serial-frame", "box", { x: 2, y: 28, width: 62, height: 35, zIndex: 1 }),
+    createLabelElement("nivo-qr-frame", "box", { x: 66, y: 28, width: 32, height: 35, zIndex: 1 }),
+    createLabelElement("nivo-serial", "field", { key: "sorszam", label: "Sorszám", x: 4, y: 29, width: 58, height: 16, stackedLabel: true, labelFontSize: 14, valueFontSize: 21, bold: true }),
+    createLabelElement("nivo-rsz", "field", { key: "rsz", label: "RSZ", x: 4, y: 46, width: 58, height: 16, stackedLabel: true, labelFontSize: 14, valueFontSize: 21 }),
+    createLabelElement("nivo-serial-qr-v1", "qrcode", { key: "sorszam", x: 82 - qw / 2, y: 45.5 - qh / 2, width: qw, height: qh, zIndex: 30 }),
+    createLabelElement("nivo-color-frame", "box", { x: 2, y: 66, width: 96, height: 32, zIndex: 1 }),
+    createLabelElement("nivo-color", "field", { key: outer ? "fa_szine_kivul" : "fa_szine_belul", label: outer ? "Fa színe kívül" : "Fa színe belül", x: 4, y: 68, width: 92, height: 28, stackedLabel: true, labelFontSize: 22, valueFontSize: 26, wrap: true })
+  ] };
 }
 
 function normalizeLabelTemplate(raw: unknown, type: LabelTemplateType): LabelTemplateConfig {
@@ -11088,6 +11141,7 @@ export default function Page() {
   // alapértelmezett/előző állomás profil nem írhatja felül a Supabase-ban
   // eltárolt mező-láthatóságot.
   const executiveReportHydratedStationKeyRef = useRef("");
+  const executiveReportSavedLayoutRef = useRef("");
 
   // Renderenként frissülő "source of truth" a régi async callbackok ellen.
   productionCardAdminStationLatestRef.current = productionCardAdminStation;
@@ -11180,9 +11234,10 @@ export default function Page() {
     // nincs személyes Profi-felhasználó. Emiatt a szerkesztőben elmentett profil
     // mindig bekerül a közös állomásprofilba is. A személyes árnyékprofil ettől
     // továbbra is megmarad, így új belépéskor a szerkesztő ugyanazt kapja vissza.
-    if (!userKey || userKey === stationName) return [sharedRow];
+    const commonRow = { ...sharedRow, station_name: commonProductionCardKey(stationName) };
+    if (!userKey || userKey === stationName) return [sharedRow, commonRow];
     return [
-      sharedRow,
+      sharedRow, commonRow,
       { station_name: userKey, settings: profile, updated_by: updatedBy, updated_at: updatedAt },
     ];
   }
@@ -20257,7 +20312,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
 
   async function fetchProductionCardProfileForStation(
     stationName: string,
-    preferCurrentUserProfile = false,
+    _preferCurrentUserProfile = false,
     requireKataDefault = false
   ): Promise<{ profile: ProductionMonitorProfile; updatedAt: string }> {
     const cleanStationName = String(stationName || "").trim();
@@ -20266,57 +20321,21 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     await loadStationPlanSchemaForStation(cleanStationName);
 
     let row: ProductionCardStationSettingsRow | null = null;
-    if (preferCurrentUserProfile && !requireKataDefault) {
-      const userKey = getProfiEditorUserSettingsKey("production-card", cleanStationName);
-      if (userKey) {
-        const personalResponse = await supabase
-          .from(PRODUCTION_CARD_SETTINGS_TABLE)
-          .select("station_name, settings, updated_by, updated_at")
-          .eq("station_name", userKey)
-          .maybeSingle();
-        if (personalResponse.error) throw personalResponse.error;
-        row = personalResponse.data as ProductionCardStationSettingsRow | null;
-      }
-    }
-
-    if (!row) row = await fetchKataDefaultProfile(cleanStationName);
-    if (!row && requireKataDefault) throw new Error("Kurucz Kata mentett állomásprofilja nem található.");
-
-    if (!row) {
-      const sharedResponse = await supabase
-        .from(PRODUCTION_CARD_SETTINGS_TABLE)
+    if (!requireKataDefault) {
+      const common = await supabase.from(PRODUCTION_CARD_SETTINGS_TABLE)
         .select("station_name, settings, updated_by, updated_at")
-        .eq("station_name", cleanStationName)
-        .maybeSingle();
-      if (sharedResponse.error) throw sharedResponse.error;
-      row = sharedResponse.data as ProductionCardStationSettingsRow | null;
-
-      // Kompatibilitás a korábbi verzióval: eddig a Profi szerkesztő csak a
-      // személyes kulcsot frissítette, miközben a dolgozói terminál a közös sort
-      // olvasta. A terminál ezért régi oszlopkiosztást láthatott (pl. Fóliázó).
-      // Ha van frissebb személyes állomásprofil, a terminál azt használja. Az új
-      // mentések már a közös sort is frissítik, így ez csak biztonsági fallback.
-      if (!preferCurrentUserProfile) {
-        const stationToken = normalizeProfiEditorSettingsToken(
-          getStationPlanIdentityKey(cleanStationName) || cleanStationName
-        );
-        if (stationToken) {
-          const personalPrefix = `${PROFI_EDITOR_SETTINGS_KEY_PREFIX}:production-card:`;
-          const personalResponse = await supabase
-            .from(PRODUCTION_CARD_SETTINGS_TABLE)
-            .select("station_name, settings, updated_by, updated_at")
-            .like("station_name", `${personalPrefix}%:${stationToken}`)
-            .order("updated_at", { ascending: false })
-            .limit(1);
-          if (personalResponse.error) throw personalResponse.error;
-          const latestPersonal = Array.isArray(personalResponse.data) && personalResponse.data.length > 0
-            ? personalResponse.data[0] as ProductionCardStationSettingsRow
-            : null;
-          const sharedTime = row?.updated_at ? new Date(row.updated_at).getTime() : 0;
-          const personalTime = latestPersonal?.updated_at ? new Date(latestPersonal.updated_at).getTime() : 0;
-          if (latestPersonal && personalTime >= sharedTime) row = latestPersonal;
-        }
-      }
+        .eq("station_name", commonProductionCardKey(cleanStationName)).maybeSingle();
+      if (common.error) throw common.error;
+      row = common.data as ProductionCardStationSettingsRow | null;
+    }
+    if (!row) row = await fetchKataDefaultProfile(cleanStationName);
+    if (!row && requireKataDefault) throw new Error("Kurucz Katalin mentett állomásprofilja nem található.");
+    if (!row) {
+      const shared = await supabase.from(PRODUCTION_CARD_SETTINGS_TABLE)
+        .select("station_name, settings, updated_by, updated_at")
+        .eq("station_name", cleanStationName).maybeSingle();
+      if (shared.error) throw shared.error;
+      row = shared.data as ProductionCardStationSettingsRow | null;
     }
 
     const profile = normalizeProductionCardProfile(row?.settings, cleanStationName);
@@ -24465,60 +24484,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     // mezőláthatóságot, sorrendet, szélességet és igazítást követi.
     const productionProfileResult = await fetchProductionCardProfileForStation(cleanStation, false);
 
-    const userKey = getProfiEditorUserSettingsKey("executive-report", cleanStation);
-    if (userKey) {
-      const personalResponse = await supabase
-        .from(EXECUTIVE_REPORT_SETTINGS_TABLE)
-        .select("station_name, settings, updated_by, updated_at")
-        .eq("station_name", userKey)
-        .maybeSingle();
-      if (personalResponse.error) throw personalResponse.error;
-      if (personalResponse.data) {
-        const row = personalResponse.data as ProductionCardStationSettingsRow;
-        const executiveProfile = normalizeProductionCardProfile(row.settings, cleanStation);
-        return {
-          profile: mergeExecutiveReportLayoutFromProductionCard(
-            executiveProfile,
-            productionProfileResult.profile,
-            cleanStation
-          ),
-          updatedAt: row.updated_at || "",
-          inheritedFromProductionCard: false,
-        };
-      }
-    }
-
-    const sharedResponse = await supabase
-      .from(EXECUTIVE_REPORT_SETTINGS_TABLE)
-      .select("station_name, settings, updated_by, updated_at")
-      .eq("station_name", cleanStation)
-      .maybeSingle();
-    if (sharedResponse.error) throw sharedResponse.error;
-
-    if (sharedResponse.data) {
-      const row = sharedResponse.data as ProductionCardStationSettingsRow;
-      const executiveProfile = normalizeProductionCardProfile(row.settings, cleanStation);
-      return {
-        profile: mergeExecutiveReportLayoutFromProductionCard(
-          executiveProfile,
-          productionProfileResult.profile,
-          cleanStation
-        ),
-        updatedAt: row.updated_at || "",
-        inheritedFromProductionCard: false,
-      };
-    }
-
-    // Első használatkor a belépett irodai felhasználó SAJÁT dolgozói kártyaprofilját
-    // örökli, utána a vezetői profil külön, ugyanennek a felhasználónak mentődik.
-    return {
-      profile: normalizeProductionCardProfile(
-        JSON.parse(JSON.stringify(productionProfileResult.profile)) as ProductionMonitorProfile,
-        cleanStation
-      ),
-      updatedAt: "",
-      inheritedFromProductionCard: true,
-    };
+    return { ...productionProfileResult, inheritedFromProductionCard: true };
   }
 
   function enqueueExecutiveReportSettingsWrite(task: () => Promise<void>): Promise<void> {
@@ -24554,8 +24520,8 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         const savedAt = new Date().toISOString();
         const updatedBy = String(activeWorker?.["Teljes nev"] || "").trim() || null;
         const { error } = await supabase
-          .from(EXECUTIVE_REPORT_SETTINGS_TABLE)
-          .upsert(buildExecutiveReportSettingsRows(stationName, safeProfile, updatedBy, savedAt), { onConflict: "station_name" });
+          .from(PRODUCTION_CARD_SETTINGS_TABLE)
+          .upsert(buildProductionCardSettingsRows(stationName, safeProfile, updatedBy, savedAt), { onConflict: "station_name" });
         if (error) throw error;
 
         const currentDirtyRevision = executiveReportVisibilityDirtyRevisionRef.current.get(stationKey) || 0;
@@ -24576,6 +24542,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
           if (JSON.stringify(latestSafeProfile) === serialized) {
             executiveReportProfileLatestRef.current = latestSafeProfile;
           }
+          executiveReportSavedLayoutRef.current = serialized;
           setExecutiveReportLastSavedAt(savedAt);
         }
         if (showFeedback) {
@@ -24632,7 +24599,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
       executiveReportScrollGuard.begin();
       setExecutiveReportProfile(nextProfile);
       setExecutiveReportSelectedFieldId(PRODUCTION_CARD_ORDER_FIELD_ID);
-      setMessage({ type: "success", text: "A Vezetői jelentés szerkesztője átvette az aktuális dolgozói termelési kártya beállításait. Mentés után ez lesz a külön vezetői profil." });
+      setMessage({ type: "success", text: "A Vezetői jelentés szerkesztője átvette az aktuális dolgozói termelési kártya beállításait. Mentés után ez lesz a közös állomásprofil." });
     } catch (error) {
       setMessage({ type: "error", text: `A dolgozói kártyabeállítás átvétele sikertelen: ${normalizeError(error)}` });
     }
@@ -24897,6 +24864,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         executiveReportVisibilityMutationEpochRef.current !== visibilityMutationEpochAtStart;
       if (profileResult && !visibilityStillDirty && !visibilityChangedWhileLoading) {
         executiveReportScrollGuard.begin();
+        executiveReportSavedLayoutRef.current = JSON.stringify(profileResult.profile);
         executiveReportProfileLatestRef.current = profileResult.profile;
         executiveReportHydratedStationKeyRef.current = stationKey;
         setExecutiveReportProfile(profileResult.profile);
@@ -25674,7 +25642,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
             <span>Belépett irodai felhasználó: <strong style={{ color: theme.textColor }}>{activeWorker?.["Teljes nev"] || "–"}</strong></span>
             <span>Kijelölt sorok: <strong style={{ color: selectedCount ? theme.activeColor : theme.textColor }}>{selectedCount}</strong></span>
             <span>Teljes dolgozói lista: <strong style={{ color: theme.textColor }}>{stationWorkers.length}</strong></span>
-            <span>Vezetői Profi profil: <strong style={{ color: theme.textColor }}>{executiveReportLastSavedAt ? `külön mentve · ${formatDateTime(executiveReportLastSavedAt)}` : "a dolgozói kártya jelenlegi beállítása"}</strong></span>
+            <span>Vezetői Profi profil: <strong style={{ color: theme.textColor }}>{executiveReportLastSavedAt ? `közös nézet · ${formatDateTime(executiveReportLastSavedAt)}` : "a dolgozói kártya jelenlegi beállítása"}</strong></span>
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
@@ -33465,6 +33433,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
       sanitizeProductionCardProfile(executiveReportProfile),
       stationSnapshot
     );
+    if (JSON.stringify(profileSnapshot) === executiveReportSavedLayoutRef.current) return;
     executiveReportAutoSaveTimerRef.current = window.setTimeout(() => {
       executiveReportAutoSaveTimerRef.current = null;
       void saveExecutiveReportProfile(false, profileSnapshot, stationSnapshot, undefined, true);
@@ -33581,7 +33550,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     }
     channel = channel
       .on("postgres_changes", { event: "*", schema: "public", table: tableName }, () => scheduleRefresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: PRODUCTION_CARD_SETTINGS_TABLE, filter: `station_name=eq.${machineId}` }, refreshSettings);
+      .on("postgres_changes", { event: "*", schema: "public", table: PRODUCTION_CARD_SETTINGS_TABLE, filter: `station_name=eq.${commonProductionCardKey(machineId)}` }, refreshSettings);
 
     // Amíg nincs visszaigazolt Realtime-kapcsolat, a korábbi tartalék frissítés fut.
     startFallback();
@@ -46662,6 +46631,7 @@ body {
       );
     });
 
+    data.sorszam = String(orderNumberValue || "").trim();
     // A korábbi címkesablonok kompatibilitása.
     data.kulso_lap = data.kulso_lap || valueAsText(
       readRecordValue(planRow, [
@@ -46858,7 +46828,7 @@ body {
       name: String(row?.name || getLabelTemplateDisplayName(type)).trim(),
       version: Math.max(1, Number(row?.version) || 1),
       active: row?.active !== false,
-      config: normalizeLabelTemplate(mergedRaw, type),
+      config: withCuttingSerialQr(normalizeLabelTemplate(mergedRaw, type), type),
       updatedAt: String(row?.updated_at || ""),
     };
   }
@@ -47427,14 +47397,25 @@ body {
   }
 
   function prepareLabelJobsWithRenderedBarcodes(template: LabelTemplateConfig, jobs: LabelPrintJob[]): LabelPrintJob[] {
-    const barcodeElements = template.elements.filter((element) => element.visible && element.type === "barcode");
+    const barcodeElements = template.elements.filter((element) => element.visible && (element.type === "barcode" || element.type === "qrcode"));
     if (barcodeElements.length === 0) return jobs;
     return jobs.map((job) => {
       const renderedImages = { ...(job.renderedImages || {}) };
       barcodeElements.forEach((element) => {
         const value = element.key ? String(job.data[element.key] || "").trim() : "";
-        if (!value) return;
-        renderedImages[element.id] = buildBarcodeRenderedImage(value, 900, 220, element.showHumanReadable);
+        if (!value) { if (element.type === "qrcode" && element.key === "sorszam") throw new Error("Hiányzó sorszám: a QR-kód nem készíthető el."); return; }
+        if (element.type === "qrcode") {
+          const matrix = makeNivoQrMatrix(value);
+          const canvas = document.createElement("canvas");
+          const scale = 12;
+          canvas.width = canvas.height = (matrix.length + 8) * scale;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("QR-kód előállítása sikertelen.");
+          ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = "#000";
+          matrix.forEach((row, y) => row.forEach((dark, x) => { if (dark) ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale); }));
+          renderedImages[element.id] = canvas.toDataURL("image/png");
+        } else renderedImages[element.id] = buildBarcodeRenderedImage(value, 900, 220, element.showHumanReadable);
       });
       return { ...job, renderedImages };
     });
@@ -53793,7 +53774,9 @@ body {
     } else if (element.type === "barcode") {
       content = value ? <div style={{ width: "100%", height: "100%", overflow: "hidden", background: "#fff", display: "grid", placeItems: "center" }}><Code128Barcode value={value} height={Math.max(24, Math.round(55 + element.height))} /></div> : <div style={{ fontSize: 10, color: "#64748b" }}>VONALKÓD</div>;
     } else if (element.type === "qrcode") {
-      content = <div style={{ width: "100%", height: "100%", minHeight: 28, display: "grid", placeItems: "center", color: "#111827", background: "repeating-conic-gradient(#111 0 25%, #fff 0 50%) 50% / 8px 8px", border: "1px solid #111" }}><span style={{ background: "rgba(255,255,255,.9)", padding: "2px 4px", fontSize: 8, fontWeight: 900 }}>QR</span></div>;
+      const matrix = value ? makeNivoQrMatrix(value) : [];
+      const n = matrix.length + 8;
+      content = value ? <svg viewBox={`0 0 ${n} ${n}`} style={{ width: "100%", height: "100%", display: "block" }} shapeRendering="crispEdges"><rect width={n} height={n} fill="white" />{matrix.map((row, y) => row.map((dark, x) => dark ? <rect key={`${x}-${y}`} x={x + 4} y={y + 4} width={1} height={1} fill="black" /> : null))}</svg> : null;
     } else if (element.type === "image") {
       content = element.imageUrl
         ? <img src={element.imageUrl} alt="Címkekép" draggable={false} style={{ width: "100%", height: "100%", objectFit: element.imageFit, opacity: element.opacity, display: "block", pointerEvents: "none" }} />
@@ -54115,6 +54098,7 @@ body {
                   <button type="button" onClick={() => addCarpenterLabelElement(type, "filledBox")} style={buttonSecondary}>Kitöltött blokk</button>
                   <button type="button" onClick={() => addCarpenterLabelElement(type, "barcode", "sorszam")} style={buttonSecondary}>Vonalkód</button>
                   <button type="button" onClick={() => addCarpenterLabelElement(type, "qrcode", "sorszam")} style={buttonSecondary}>QR-kód</button>
+                  {isCuttingLabelTemplateType(type) && <button type="button" onClick={() => updateCarpenterLabelTemplate(type, buildFramedSerialQrLabel(carpenterLabelTemplates[type], type))} style={buttonSecondary}>Sorszám + RSZ + QR (keretes)</button>}
                   <label style={{ ...buttonSecondary, display: "grid", placeItems: "center", cursor: uploadingCarpenterLabelImage ? "wait" : "pointer", opacity: uploadingCarpenterLabelImage ? 0.6 : 1 }}>
                     {uploadingCarpenterLabelImage ? "Kép feltöltése..." : "Kép / logó"}
                     <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" disabled={uploadingCarpenterLabelImage} onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ""; if (file) void uploadCarpenterLabelImage(type, file).catch((error) => setMessage({ type: "error", text: `A kép feltöltése sikertelen: ${normalizeError(error)}` })); }} style={{ display: "none" }} />
