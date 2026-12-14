@@ -23035,6 +23035,45 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     scheduleProductionCardVisibilityAutoSave(stationName, nextProfile);
   }
 
+  async function applyAllKataCardProfiles(): Promise<void> {
+    if (!canEditCardLayoutsRef.current || !supabase || productionCardUniformityBusyRef.current) return;
+    if (!window.confirm("Kurucz Katalin összes mentett állomásprofilját alkalmazod mindenkinél?")) return;
+    productionCardUniformityBusyRef.current = true;
+    setSavingProductionCardSettings(true);
+    try {
+      await Promise.all([productionCardSettingsWriteTailRef.current, executiveReportSettingsWriteTailRef.current]);
+      const stations = getOrderedDashboardStations().filter(isUsableProductionCardStation);
+      const rows: Array<{station_name:string;settings:ProductionMonitorProfile;updated_by:string|null;updated_at:string}> = [];
+      const missing: string[] = [];
+      const seen = new Set<string>();
+      const savedAt = new Date().toISOString();
+      const updatedBy = String(activeWorker?.["Teljes nev"] || "").trim() || null;
+      for (const station of stations) {
+        const key = commonProductionCardKey(station);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const source = await fetchKataDefaultProfile(station);
+        if (!source) { missing.push(station); continue; }
+        await loadStationPlanSchemaForStation(station);
+        const settings = normalizeProductionCardProfile(source.settings, station);
+        rows.push({station_name: key, settings, updated_by: updatedBy, updated_at: savedAt});
+        rows.push({station_name: station, settings, updated_by: updatedBy, updated_at: savedAt});
+      }
+      if (!rows.length) throw new Error("Nincs átvehető Kata-profil.");
+      if (!canEditCardLayoutsRef.current) throw new Error("Nincs szerkesztési jogosultság.");
+      const {error} = await supabase.from(PRODUCTION_CARD_SETTINGS_TABLE).upsert(rows, {onConflict: "station_name"});
+      if (error) throw error;
+      if (productionCardAdminStationLatestRef.current) await loadProductionCardSettingsForStation(productionCardAdminStationLatestRef.current);
+      if (managementSection === "executive-report") await loadExecutiveReportView();
+      setMessage({type: "success", text: `${rows.length / 2} állomás Kata-profilja alkalmazva. ${missing.length ? "Mentett profil nélkül, változatlan: " + missing.join(", ") : ""}`});
+    } catch (error) {
+      setMessage({type: "error", text: `Kata összes profiljának átvétele sikertelen: ${normalizeError(error)}`});
+    } finally {
+      productionCardUniformityBusyRef.current = false;
+      setSavingProductionCardSettings(false);
+    }
+  }
+
   async function resetProductionCardLayout(): Promise<void> {
     if (!canEditCardLayoutsRef.current) return;
     const station = productionCardAdminStation;
@@ -24500,7 +24539,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     visibilityRevision?: number,
     reportAutoSaveError = false
   ): Promise<void> {
-    if (!canEditCardLayoutsRef.current) return;
+    if (!canEditCardLayoutsRef.current || productionCardUniformityBusyRef.current) return;
     const stationName = String((stationOverride ?? executiveReportStation) || "").trim();
     if (!stationName || !supabase) return;
 
@@ -24843,7 +24882,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
         profile: ProductionMonitorProfile;
         updatedAt: string;
         inheritedFromProductionCard: boolean;
-      } | null> = backgroundRefresh || visibilityDirtyAtStart
+      } | null> = (backgroundRefresh && executiveReportEditMode) || visibilityDirtyAtStart
         ? Promise.resolve(null)
         : fetchExecutiveReportProfileForStation(cleanStation);
       const [profileResult, dataResult] = await Promise.all([
@@ -25691,6 +25730,8 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" onClick={() => void resetExecutiveReportProfileToProductionCard()} style={buttonSecondary}>Alapértelmezett (Kurucz Kata)</button>
                   <button type="button" onClick={() => void saveExecutiveReportProfile(true)} style={buttonPrimary}>Mentés</button>
+                  <button type="button" disabled={savingExecutiveReportSettings || savingProductionCardSettings} onClick={() => void saveExecutiveReportProfile(true)} style={buttonPrimary}>Alkalmazás mindenkinél</button>
+                  <button type="button" disabled={savingExecutiveReportSettings || savingProductionCardSettings} onClick={() => void applyAllKataCardProfiles()} style={buttonSecondary}>Kata összes beállításának átvétele</button>
                 </div>
               </div>
 
@@ -25944,6 +25985,8 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" onClick={() => void saveProductionCardSettings(true)} style={buttonPrimary}>Mentés</button>
                   <button type="button" onClick={resetProductionCardLayout} style={buttonSecondary}>Alapértelmezett (Kurucz Kata)</button>
+                  <button type="button" disabled={savingProductionCardSettings || !productionCardLayoutLoaded} onClick={() => void saveProductionCardSettings(true)} style={buttonPrimary}>Alkalmazás mindenkinél</button>
+                  <button type="button" disabled={savingProductionCardSettings} onClick={() => void applyAllKataCardProfiles()} style={buttonSecondary}>Kata összes beállításának átvétele</button>
                   <button type="button" onClick={createProductionCardTable} style={buttonPrimary}>+ Új táblázat</button>
                 </div>
               </div>
@@ -33460,8 +33503,10 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
     if (!supabase || managementSection !== "production-card" || !productionCardAdminStation) return;
     const tableName = getExactProductionCardPlanTableName(productionCardAdminStation);
     const refresh = () => void runNivoBackgroundRefresh(() => loadProductionCardData(productionCardAdminStation, productionCardDate), "production-card-admin");
+    const refreshProfile = () => { if (!productionCardEditMode) void loadProductionCardSettingsForStation(productionCardAdminStation); };
     const channel = supabase
       .channel(`production-card-admin-${normalizeLooseText(productionCardAdminStation)}-${productionCardDate}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: PRODUCTION_CARD_SETTINGS_TABLE, filter: `station_name=eq.${commonProductionCardKey(productionCardAdminStation)}` }, refreshProfile)
       .on("postgres_changes", { event: "*", schema: "public", table: "work_logs" }, refresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "production_batches" }, refresh)
       .on("postgres_changes", { event: "*", schema: "public", table: "production_plans" }, refresh)
@@ -33470,7 +33515,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
       .on("postgres_changes", { event: "*", schema: "public", table: tableName }, refresh)
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [supabase, managementSection, productionCardAdminStation, productionCardDate]);
+  }, [supabase, managementSection, productionCardAdminStation, productionCardDate, productionCardEditMode]);
 
   useEffect(() => {
     if (getStationPlanIdentityKey(machineId) !== "szereles") return;
@@ -33503,7 +33548,7 @@ ${selector}[data-nivo-quarantine="true"] [data-nivo-card-state] {
       if (fallbackIntervalId !== null) return;
       // Ha a Realtime nem érhető el, az eredeti 60 mp-es frissítés megmarad.
       fallbackIntervalId = window.setInterval(
-        () => refreshIfVisible(),
+        () => refreshIfVisible(true),
         TERMINAL_PRODUCTION_CARD_BACKGROUND_REFRESH_MS
       );
     };
