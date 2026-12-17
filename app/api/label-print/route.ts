@@ -158,10 +158,10 @@ async function prepareQrImages(template: PrintTemplate, jobs: PrintJob[]): Promi
 
   let qrModule: any;
   try {
-    // Runtime import: így a route TypeScript-fordítása nem függ közvetlen típustól.
-    qrModule = await (new Function("moduleName", "return import(moduleName)") as (name: string) => Promise<any>)("qrcode");
-  } catch {
-    throw new Error("A QR-kód nyomtatásához telepítsd a qrcode csomagot a Next.js projektben: npm install qrcode");
+    qrModule = await import("qrcode");
+  } catch (error) {
+    console.error("QR-kód betöltési hiba:", error);
+    throw new Error("A QR-kód modul betöltése sikertelen.");
   }
   const qr = qrModule?.default || qrModule;
   if (!qr?.toDataURL) throw new Error("A qrcode csomag nem tölthető be megfelelően.");
